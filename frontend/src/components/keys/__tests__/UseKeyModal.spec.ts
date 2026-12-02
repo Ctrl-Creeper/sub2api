@@ -1150,4 +1150,71 @@ describe('UseKeyModal', () => {
       }
     }
   )
+
+  describe('agent setup prompt', () => {
+    const mountModal = (platform: string, extraProps: Record<string, unknown> = {}) =>
+      mount(UseKeyModal, {
+        props: { show: true, apiKey: 'sk-agent-test', baseUrl: 'https://example.com/v1', platform: platform as never, ...extraProps },
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: { template: '<span />' }
+          }
+        }
+      })
+
+    const copiedPrompt = async (wrapper: ReturnType<typeof mountModal>) => {
+      copyToClipboardMock.mockClear()
+      await wrapper.find('[data-testid="copy-agent-prompt"]').trigger('click')
+      expect(copyToClipboardMock).toHaveBeenCalledWith(expect.any(String), 'keys.useKeyModal.agentPrompt.copied')
+      return copyToClipboardMock.mock.calls[0][0] as string
+    }
+
+    it('copies Codex config files with key, endpoint and merge instructions', async () => {
+      const prompt = await copiedPrompt(mountModal('openai'))
+      expect(prompt).toContain('Set up keys.useKeyModal.cliTabs.codexCli on this machine (macOS / Linux)')
+      expect(prompt).toContain('Gateway: https://example.com/v1')
+      expect(prompt).toContain('### Config file: ~/.codex/config.toml')
+      expect(prompt).toContain('sk-agent-test')
+      expect(prompt).toContain('new timestamped copy')
+      expect(prompt).toContain('remove leftover auth fields')
+      expect(prompt).not.toContain('Shell snippet')
+    })
+
+    it('copies Claude Code shell snippets as persistent env vars', async () => {
+      const prompt = await copiedPrompt(mountModal('anthropic'))
+      expect(prompt).toContain('### Shell snippet: Terminal')
+      expect(prompt).toContain('ANTHROPIC_AUTH_TOKEN="sk-agent-test"')
+      expect(prompt).toContain('skip the snippet')
+      expect(prompt).toContain('still remove existing entries for those variables')
+      expect(prompt).toContain('### Config file: ~/.claude/settings.json')
+      expect(prompt).toContain('Context: keys.useKeyModal.note')
+    })
+
+    it('follows the selected OS and asks the agent to download a local Codex catalog', async () => {
+      const wrapper = mountModal('openai')
+      await wrapper.findAll('button').find((b) => b.text() === 'Windows')!.trigger('click')
+      await wrapper.find('[data-testid="codex-model-catalog-mode"]').setValue('file')
+      const prompt = await copiedPrompt(wrapper)
+      expect(prompt).toContain('on this machine (Windows)')
+      expect(prompt).toContain('### Config file: %userprofile%\\.codex')
+      expect(prompt).toContain('model_catalog_json at %userprofile%\\.codex\\codex-models.json')
+      expect(prompt).toContain('GET https://example.com/v1/models?client_version=')
+    })
+
+    it('points both Antigravity OpenCode providers at the real user config file', async () => {
+      const wrapper = mountModal('antigravity')
+      await wrapper.findAll('button').find((b) => b.text().includes('keys.useKeyModal.cliTabs.opencode'))!.trigger('click')
+      const prompt = await copiedPrompt(wrapper)
+      expect(prompt.match(/### Config file: ~\/\.config\/opencode\/opencode\.json\n/g)).toHaveLength(2)
+      expect(prompt).not.toContain('opencode.json (Claude)')
+      expect(prompt).toContain('entries that share a location go into the same file')
+    })
+
+    it('hides the button when the key has no group or only a curl example', () => {
+      expect(mountModal(null as never).find('[data-testid="copy-agent-prompt"]').exists()).toBe(false)
+      expect(mountModal('typesafe').find('[data-testid="copy-agent-prompt"]').exists()).toBe(false)
+      expect(mountModal('typesafe', { claudeCodeOnly: true }).find('[data-testid="copy-agent-prompt"]').exists()).toBe(false)
+    })
+  })
 })

@@ -156,6 +156,10 @@ export default {
     lastUsedIP: 'Last Used IP',
     useKey: 'Use Key',
     useKeyModal: {
+      agentPrompt: {
+        button: 'Copy agent setup prompt',
+        copied: 'Prompt copied. Paste it into your coding agent (Claude Code, Codex, Cursor...).'
+      },
       title: 'Use API Key',
       description:
         'Add the following environment variables to your terminal profile or run directly in terminal to configure API access.',
