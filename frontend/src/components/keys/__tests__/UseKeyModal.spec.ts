@@ -1186,6 +1186,7 @@ describe('UseKeyModal', () => {
       expect(prompt).toContain('### Shell snippet: Terminal')
       expect(prompt).toContain('ANTHROPIC_AUTH_TOKEN="sk-agent-test"')
       expect(prompt).toContain('skip the snippet')
+      expect(prompt).toContain('still remove existing entries for those variables')
       expect(prompt).toContain('### Config file: ~/.claude/settings.json')
       expect(prompt).toContain('Context: keys.useKeyModal.note')
     })

@@ -36,7 +36,7 @@ export function buildAgentSetupPrompt({ client, os, baseUrl, files, note, extraS
   }
   if (hasShell) {
     steps.push(
-      `For each shell snippet below: if one of the config files in this prompt already sets all of the same variables, skip the snippet, since it is only the session-level alternative. Otherwise make the variables persistent for my user in that shell (on macOS/Linux your shell profile such as ~/.zshrc or ~/.bashrc; on Windows user environment variables via setx or [Environment]::SetEnvironmentVariable(name, value, 'User'), so editors pick them up too), replacing existing entries for the same variables instead of duplicating them.`
+      `For each shell snippet below: if one of the config files in this prompt already sets all of the same variables, skip the snippet, since it is only the session-level alternative, but still remove existing entries for those variables from my shell profiles and user environment so an old value cannot override the config. Otherwise make the variables persistent for my user in that shell (on macOS/Linux your shell profile such as ~/.zshrc or ~/.bashrc; on Windows user environment variables via setx or [Environment]::SetEnvironmentVariable(name, value, 'User'), so editors pick them up too), replacing existing entries for the same variables instead of duplicating them.`
     )
   }
   steps.push(...extraSteps)
