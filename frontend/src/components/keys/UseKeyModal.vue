@@ -283,7 +283,7 @@ import { saveAs } from 'file-saver'
 import BaseDialog from '@/components/common/BaseDialog.vue'
 import Icon from '@/components/icons/Icon.vue'
 import { useClipboard } from '@/composables/useClipboard'
-import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
+import { buildCodexModelCatalogUrl, buildCodexModelsManifestUrl, fetchCodexModelsManifest } from '@/api/codex'
 import type { GroupPlatform } from '@/types'
 import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
 import { buildAgentSetupPrompt } from '@/utils/agentSetupPrompt'
@@ -2109,16 +2109,23 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
   }
 }
 
-// SystemOne shows a curl example, not client config, so there is nothing for an agent to set up.
-const showAgentPrompt = computed(() => !!props.platform && activeClientTab.value !== 'systemone')
+// TypeSafe only shows a SystemOne curl example (whatever tab is active), so there is nothing to set up.
+const showAgentPrompt = computed(() => !!props.platform && props.platform !== 'typesafe')
 
 const copyAgentPrompt = () => {
   const prompt = buildAgentSetupPrompt({
     client: clientTabs.value.find((tab) => tab.id === activeClientTab.value)?.label ?? activeClientTab.value,
     os: currentTabs.value.find((tab) => tab.id === activeTab.value)?.label,
     baseUrl: props.baseUrl || window.location.origin,
-    files: currentFiles.value,
-    note: showPlatformNote.value ? platformNote.value : undefined
+    // OpenCode entries are display labels ("opencode.json (Claude)"); give the agent the real user config path.
+    files: activeClientTab.value === 'opencode'
+      ? currentFiles.value.map((file) => ({ ...file, path: '~/.config/opencode/opencode.json' }))
+      : currentFiles.value,
+    note: showPlatformNote.value ? platformNote.value : undefined,
+    // Local catalog mode points config.toml at a file the snippets don't create.
+    extraSteps: showCodexModelCatalog.value && codexModelCatalogMode.value === 'file'
+      ? [`config.toml points model_catalog_json at ${codexModelCatalogPath.value}. Download it: GET ${buildCodexModelsManifestUrl(props.baseUrl)} with header "Authorization: Bearer <the API key from the config>" and save the JSON response to that path.`]
+      : []
   })
   clipboardCopy(prompt, t('keys.useKeyModal.agentPrompt.copied'))
 }
