@@ -1150,4 +1150,47 @@ describe('UseKeyModal', () => {
       }
     }
   )
+
+  describe('agent setup prompt', () => {
+    const mountModal = (platform: string, apiKey = 'sk-agent-test') =>
+      mount(UseKeyModal, {
+        props: { show: true, apiKey, baseUrl: 'https://example.com/v1', platform: platform as never },
+        global: {
+          stubs: {
+            BaseDialog: { template: '<div><slot /><slot name="footer" /></div>' },
+            Icon: { template: '<span />' }
+          }
+        }
+      })
+
+    const copiedPrompt = async (wrapper: ReturnType<typeof mountModal>) => {
+      copyToClipboardMock.mockClear()
+      await wrapper.find('[data-testid="copy-agent-prompt"]').trigger('click')
+      expect(copyToClipboardMock).toHaveBeenCalledWith(expect.any(String), 'keys.useKeyModal.agentPrompt.copied')
+      return copyToClipboardMock.mock.calls[0][0] as string
+    }
+
+    it('copies Codex config files with key, endpoint and merge instructions', async () => {
+      const prompt = await copiedPrompt(mountModal('openai'))
+      expect(prompt).toContain('Set up keys.useKeyModal.cliTabs.codexCli on this macOS / Linux machine')
+      expect(prompt).toContain('Endpoint: https://example.com/v1')
+      expect(prompt).toContain('### Config file: ~/.codex/config.toml')
+      expect(prompt).toContain('sk-agent-test')
+      expect(prompt).toContain('back it up first')
+      expect(prompt).not.toContain('Shell snippet')
+    })
+
+    it('copies Claude Code shell snippets as persistent env vars', async () => {
+      const prompt = await copiedPrompt(mountModal('anthropic'))
+      expect(prompt).toContain('### Shell snippet: Terminal')
+      expect(prompt).toContain('ANTHROPIC_AUTH_TOKEN="sk-agent-test"')
+      expect(prompt).toContain('make these environment variables persistent')
+      expect(prompt).toContain('Context: keys.useKeyModal.note')
+    })
+
+    it('hides the button when the key has no group or only a curl example', () => {
+      expect(mountModal(null as never).find('[data-testid="copy-agent-prompt"]').exists()).toBe(false)
+      expect(mountModal('typesafe').find('[data-testid="copy-agent-prompt"]').exists()).toBe(false)
+    })
+  })
 })

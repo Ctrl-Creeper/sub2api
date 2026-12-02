@@ -156,6 +156,10 @@ export default {
     lastUsedIP: '最近使用 IP',
     useKey: '使用密钥',
     useKeyModal: {
+      agentPrompt: {
+        button: '复制 Agent 配置提示词',
+        copied: '提示词已复制，粘贴给你的编程 Agent（Claude Code、Codex、Cursor 等）即可。'
+      },
       title: '使用 API 密钥',
       description: '将以下环境变量添加到您的终端配置文件或直接在终端中运行。',
       copy: '复制',

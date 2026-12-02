@@ -254,7 +254,17 @@
     </div>
 
     <template #footer>
-      <div class="flex justify-end">
+      <div class="flex justify-end gap-3">
+        <button
+          v-if="showAgentPrompt"
+          type="button"
+          data-testid="copy-agent-prompt"
+          class="btn btn-primary"
+          @click="copyAgentPrompt"
+        >
+          <Icon name="copy" size="sm" class="mr-2" />
+          {{ t('keys.useKeyModal.agentPrompt.button') }}
+        </button>
         <button
           @click="emit('close')"
           class="btn btn-secondary"
@@ -276,6 +286,7 @@ import { useClipboard } from '@/composables/useClipboard'
 import { buildCodexModelCatalogUrl, fetchCodexModelsManifest } from '@/api/codex'
 import type { GroupPlatform } from '@/types'
 import { buildCodexApiKeyAuthConfig } from '@/utils/codexAuthConfig'
+import { buildAgentSetupPrompt } from '@/utils/agentSetupPrompt'
 import {
   findCodexCatalogModel,
   formatCodexReasoningEffortTomlLine,
@@ -2096,6 +2107,20 @@ function generateOpenCodeConfig(platform: string, baseUrl: string, apiKey: strin
     content,
     hint: t('keys.useKeyModal.opencode.hint')
   }
+}
+
+// SystemOne shows a curl example, not client config, so there is nothing for an agent to set up.
+const showAgentPrompt = computed(() => !!props.platform && activeClientTab.value !== 'systemone')
+
+const copyAgentPrompt = () => {
+  const prompt = buildAgentSetupPrompt({
+    client: clientTabs.value.find((tab) => tab.id === activeClientTab.value)?.label ?? activeClientTab.value,
+    os: currentTabs.value.find((tab) => tab.id === activeTab.value)?.label,
+    baseUrl: props.baseUrl || window.location.origin,
+    files: currentFiles.value,
+    note: showPlatformNote.value ? platformNote.value : undefined
+  })
+  clipboardCopy(prompt, t('keys.useKeyModal.agentPrompt.copied'))
 }
 
 const copyContent = async (content: string, index: number) => {
