@@ -1,10 +1,10 @@
 {
   "upstream_repository": "Wei-Shaw/sub2api",
-  "upstream_tag": "v0.2.26",
+  "upstream_tag": "v0.2.27",
   "revision": 9,
-  "tag": "v0.2.26-9",
-  "upstream_sha": "9494105c7e350937a61bd78b3f913a5a10867f58",
-  "release_id": 461408308,
-  "published_at": "2026-11-28T08:23:08Z",
-  "published": true
+  "tag": "v0.2.27-9",
+  "upstream_sha": "4f41f253f4422753ce7ba16f7ad7ab5d0bdf05e5",
+  "release_id": 466013424,
+  "published_at": "2026-12-02T08:35:24Z",
+  "published": false
 }
