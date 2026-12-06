@@ -23,6 +23,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -172,12 +173,22 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	// 能力维度 body sanitize：与 Anthropic 平台 passthrough 相同，按 beta
 	// header 决定是否保留 body 中的 beta 能力字段，避免客户端"body 带字段但
 	// header 忘带 token"的 bug 让第三方上游 400。
+	outboundIdentity := account.GetOutboundIdentity()
+	if outboundIdentity != OutboundIdentityClient {
+		body = applyAnthropicOutboundIdentityBody(outboundIdentity, body)
+	}
 	clientBeta := ""
 	if c != nil && c.Request != nil {
 		clientBeta = getHeaderRaw(c.Request.Header, "anthropic-beta")
 	}
 	if beta, ok := account.HeaderOverrideValue("anthropic-beta"); ok {
 		clientBeta = beta
+	}
+	switch outboundIdentity {
+	case OutboundIdentityHermes:
+		clientBeta = claude.HermesBetaHeader
+	case OutboundIdentityPlain:
+		clientBeta = ""
 	}
 	if sanitized, changed := sanitizeAnthropicBodyForBetaTokens(body, clientBeta); changed {
 		body = sanitized
@@ -225,6 +236,12 @@ func (s *OpenAIGatewayService) buildNativeAnthropicUpstreamRequest(
 	// 官方 OpenCode / Command Code 上游收敛为规范客户端 UA：客户端透传的编程库
 	// UA 会命中其前置 Cloudflare bot 拦截（CF 1010/403），并被计入账号 403 strike。
 	applyOpenCodeUpstreamUserAgent(account, targetURL, req.Header)
+
+	// 出站身份改写（hermes_agent / plain）：整组替换透传的身份头，
+	// 位于账号级 HeaderOverrides 之前，保留覆写的最终决定权。
+	if identity := account.GetOutboundIdentity(); identity != OutboundIdentityClient {
+		applyAnthropicOutboundIdentityHeaders(identity, req.Header)
+	}
 
 	// 账号级请求头覆写（最终生效，覆盖上面所有来源的同名头）
 	account.ApplyHeaderOverrides(req.Context(), req.Header)

@@ -3,6 +3,7 @@ package service
 import (
 	"bytes"
 	"net/http"
+	"os"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/tidwall/sjson"
@@ -12,6 +13,11 @@ import (
 const (
 	claudeOutboundIdentityHermes = "hermes_agent"
 	claudeOutboundIdentityPlain  = "plain"
+
+	// hermesPinnedOpenAISDKVersion 是 Hermes Agent 使用的 OpenAI Python SDK 默认版本号，
+	// 可通过 SUB2API_HERMES_OPENAI_SDK_VERSION 覆盖。
+	hermesPinnedOpenAISDKVersion = "2.24.0"
+	hermesOpenAISDKVersionEnv    = "SUB2API_HERMES_OPENAI_SDK_VERSION"
 )
 
 // claudeClientOnlyHeaderNames 是 Claude Code（js 客户端）特有、Python SDK
@@ -21,6 +27,65 @@ var claudeClientOnlyHeaderNames = []string{
 	"X-Claude-Code-Session-Id",
 	"X-Client-Request-Id",
 	"Anthropic-Dangerous-Direct-Browser-Access",
+}
+
+// genericClientMarkerHeaderNames 是非 Anthropic 协议路径上需要剥离的客户端特征头
+// （含 Claude Code / Codex CLI / OpenCode / Stainless 辅助头）。
+// 注意不剥离 Chatgpt-Account-Id / Authorization / OpenAI-Beta 等认证与协议必需头。
+var genericClientMarkerHeaderNames = []string{
+	"X-App",
+	"X-Claude-Code-Session-Id",
+	"X-Client-Request-Id",
+	"Anthropic-Dangerous-Direct-Browser-Access",
+	"Originator",
+	"Version",
+	"X-Codex-Beta-Features",
+	"X-Codex-Turn-State",
+	"X-Codex-Turn-Metadata",
+	"X-Opencode-Session",
+	"X-Stainless-Helper-Method",
+	"X-Stainless-Raw-Response",
+	"X-Stainless-Read-Timeout",
+}
+
+var stainlessHeaderNames = []string{
+	"X-Stainless-Lang",
+	"X-Stainless-Package-Version",
+	"X-Stainless-OS",
+	"X-Stainless-Arch",
+	"X-Stainless-Runtime",
+	"X-Stainless-Runtime-Version",
+	"X-Stainless-Retry-Count",
+	"X-Stainless-Timeout",
+	"X-Stainless-Async",
+	"X-Stainless-Helper-Method",
+	"X-Stainless-Raw-Response",
+	"X-Stainless-Read-Timeout",
+}
+
+func hermesOpenAISDKVersion() string {
+	if v := os.Getenv(hermesOpenAISDKVersionEnv); v != "" {
+		return v
+	}
+	return hermesPinnedOpenAISDKVersion
+}
+
+// hermesOpenAIHeaders 返回 Hermes（OpenAI Python SDK）的出站请求头集，
+// 不含 anthropic-version / anthropic-beta，适用于 OpenAI 及其他非 Anthropic 协议上游。
+func hermesOpenAIHeaders() map[string]string {
+	version := hermesOpenAISDKVersion()
+	return map[string]string{
+		"User-Agent":                  "OpenAI/Python " + version,
+		"X-Stainless-Lang":            "python",
+		"X-Stainless-Package-Version": version,
+		"X-Stainless-OS":              claude.HermesStainlessOS(),
+		"X-Stainless-Arch":            claude.HermesStainlessArch(),
+		"X-Stainless-Runtime":         "CPython",
+		"X-Stainless-Runtime-Version": claude.HermesPythonVersion,
+		"X-Stainless-Retry-Count":     "0",
+		"X-Stainless-Timeout":         "900",
+		"X-Stainless-Async":           "false",
+	}
 }
 
 // applyAnthropicOutboundIdentityBody 执行出站身份的 body 层改写：
@@ -59,21 +124,52 @@ func applyAnthropicOutboundIdentityHeaders(identity string, h http.Header) {
 	case claudeOutboundIdentityPlain:
 		// 朴素身份：剥离 CC 特征头与 js 客户端指纹头，不注入替代指纹。
 		// User-Agent 显式设置以避免 Go 默认补 Go-http-client/1.1。
-		for _, k := range append(append([]string(nil), claudeClientOnlyHeaderNames...),
-			"X-Stainless-Lang",
-			"X-Stainless-Package-Version",
-			"X-Stainless-OS",
-			"X-Stainless-Arch",
-			"X-Stainless-Runtime",
-			"X-Stainless-Runtime-Version",
-			"X-Stainless-Retry-Count",
-			"X-Stainless-Timeout",
-			"X-Stainless-Helper-Method",
-		) {
+		for _, k := range claudeClientOnlyHeaderNames {
+			deleteHeaderAllForms(h, k)
+		}
+		for _, k := range stainlessHeaderNames {
 			deleteHeaderAllForms(h, k)
 		}
 		setHeaderRaw(h, "User-Agent", "sub2api-client/1.0")
 		deleteHeaderAllForms(h, "anthropic-beta")
 	default:
+	}
+}
+
+// applyGenericOutboundIdentityHeaders 执行非 Anthropic 协议（OpenAI / Gemini / Grok /
+// 各兼容供应商等）的出站身份 header 改写。
+// 注入点契约：在默认/客户端透传头之后、账号级 HeaderOverrides 之前调用。
+func applyGenericOutboundIdentityHeaders(identity string, h http.Header) {
+	if h == nil {
+		return
+	}
+	switch identity {
+	case claudeOutboundIdentityHermes:
+		for _, k := range genericClientMarkerHeaderNames {
+			deleteHeaderAllForms(h, k)
+		}
+		for k, v := range hermesOpenAIHeaders() {
+			setHeaderRaw(h, k, v)
+		}
+	case claudeOutboundIdentityPlain:
+		for _, k := range genericClientMarkerHeaderNames {
+			deleteHeaderAllForms(h, k)
+		}
+		for _, k := range stainlessHeaderNames {
+			deleteHeaderAllForms(h, k)
+		}
+		setHeaderRaw(h, "User-Agent", "sub2api-client/1.0")
+	default:
+	}
+}
+
+// applyAccountGenericOutboundIdentityHeaders 是针对非 Anthropic 协议路径的便捷封装：
+// 账号为 nil 或出站身份为 client 时为 no-op。
+func applyAccountGenericOutboundIdentityHeaders(account *Account, h http.Header) {
+	if account == nil || h == nil {
+		return
+	}
+	if identity := account.GetOutboundIdentity(); identity != OutboundIdentityClient {
+		applyGenericOutboundIdentityHeaders(identity, h)
 	}
 }

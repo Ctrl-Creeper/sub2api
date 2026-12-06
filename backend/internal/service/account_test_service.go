@@ -591,11 +591,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	c.Writer.Header().Set("X-Accel-Buffering", "no")
 	c.Writer.Flush()
 
-	// 朴素模式仅对 api_key 账号生效；OAuth / service_account 保持 CC 伪装。
-	// 账号配置了 outbound_identity=hermes_agent 时，测试连接也改用 Hermes 指纹，
-	// 保持“测试请求与真实转发同一形态”的既有原则。
-	plainRequest := (plainAPIKey || account.GetOutboundIdentity() == OutboundIdentityPlain) && account.Type == AccountTypeAPIKey
-	hermesIdentity := account.GetOutboundIdentity() == OutboundIdentityHermes && account.Type == AccountTypeAPIKey
+	// 朴素/Hermes 出站身份适用于所有账号类型（默认 client 时维持既有形态）。
+	plainRequest := (plainAPIKey && account.Type == AccountTypeAPIKey) || account.GetOutboundIdentity() == OutboundIdentityPlain
+	hermesIdentity := account.GetOutboundIdentity() == OutboundIdentityHermes
 
 	// Create payload (plain JSON for plain/hermes mode, Claude Code style otherwise)
 	var payload map[string]any
@@ -639,7 +637,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 
 	// Set authentication header
 	if account.IsOAuth() {
-		req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
+		if !plainRequest && !hermesIdentity {
+			req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
+		}
 		req.Header.Set("Authorization", "Bearer "+authToken)
 	} else if plainRequest {
 		// 朴素模式不携带 anthropic-beta（无 claude-code / oauth token）
@@ -1017,6 +1017,9 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 		enforceCodexIdentityHeadersWithUA(req.Header, credentialAccount.GetOpenAIUserAgent())
 	}
 
+	// 出站身份改写（hermes_agent / plain）：测试请求与真实转发保持一致，位于账号级覆写之前
+	applyAccountGenericOutboundIdentityHeaders(credentialAccount, req.Header)
+
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	credentialAccount.ApplyHeaderOverrides(req.Context(), req.Header)
 
@@ -1225,6 +1228,7 @@ func (s *AccountTestService) applyGrokTestRequestHeaders(req *http.Request, acco
 	if account.IsGrokOAuth() && req.URL != nil && isGrokCLIProxyTarget(req.URL.String()) {
 		applyGrokCLIHeaders(req.Header)
 	}
+	applyAccountGenericOutboundIdentityHeaders(account, req.Header)
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 }
 

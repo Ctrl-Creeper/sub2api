@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/pkg/antigravity"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/claude"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/gin-gonic/gin"
 )
@@ -47,7 +48,17 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	// 能力维度 sanitize：Anthropic-compatible 上游透传路径也需要保证 body↔beta header
 	// 对称。客户端 anthropic-beta header 不含 context-management-2025-06-27 但 body 带
 	// context_management 时 strip，与 Anthropic 直连 / Bedrock / Vertex 路径保持一致。
+	outboundIdentity := account.GetOutboundIdentity()
+	if outboundIdentity != OutboundIdentityClient {
+		body = applyAnthropicOutboundIdentityBody(outboundIdentity, body)
+	}
 	clientBeta := c.GetHeader("anthropic-beta")
+	switch outboundIdentity {
+	case OutboundIdentityHermes:
+		clientBeta = claude.HermesBetaHeader
+	case OutboundIdentityPlain:
+		clientBeta = ""
+	}
 	if sanitized, changed := sanitizeAnthropicBodyForBetaTokens(body, clientBeta); changed {
 		body = sanitized
 	}
@@ -69,6 +80,9 @@ func (s *AntigravityGatewayService) ForwardUpstream(ctx context.Context, c *gin.
 	}
 	if v := clientBeta; v != "" {
 		req.Header.Set("anthropic-beta", v)
+	}
+	if outboundIdentity != OutboundIdentityClient {
+		applyAnthropicOutboundIdentityHeaders(outboundIdentity, req.Header)
 	}
 
 	// 代理 URL

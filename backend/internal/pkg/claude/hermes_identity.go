@@ -42,16 +42,16 @@ func HermesUserAgent() string {
 	return "Anthropic/Python " + version
 }
 
-// hermesStainlessOS 返回 x-stainless-os（SDK 的 platform.platform() 取值）。
-func hermesStainlessOS() string {
+// HermesStainlessOS 返回 x-stainless-os（SDK 的 platform.platform() 取值）。
+func HermesStainlessOS() string {
 	if v := os.Getenv(hermesOSEnv); v != "" {
 		return v
 	}
 	return "Linux"
 }
 
-// hermesStainlessArch 返回 x-stainless-arch（SDK 的 platform.machine() 取值）。
-func hermesStainlessArch() string {
+// HermesStainlessArch 返回 x-stainless-arch（SDK 的 platform.machine() 取值）。
+func HermesStainlessArch() string {
 	if v := os.Getenv(hermesArchEnv); v != "" {
 		return v
 	}
@@ -65,8 +65,8 @@ func HermesHeaders() map[string]string {
 		"User-Agent":                  HermesUserAgent(),
 		"X-Stainless-Lang":            "python",
 		"X-Stainless-Package-Version": HermesPinnedAnthropicSDKVersion,
-		"X-Stainless-OS":              hermesStainlessOS(),
-		"X-Stainless-Arch":            hermesStainlessArch(),
+		"X-Stainless-OS":              HermesStainlessOS(),
+		"X-Stainless-Arch":            HermesStainlessArch(),
 		"X-Stainless-Runtime":         "CPython",
 		"X-Stainless-Runtime-Version": HermesPythonVersion,
 		"X-Stainless-Retry-Count":     "0",

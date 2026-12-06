@@ -4,6 +4,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -49,20 +50,31 @@ func claudeCodeStyleClientHeaders() http.Header {
 	return h
 }
 
-// GetOutboundIdentity 的平台/类型/取值校验。
+// GetOutboundIdentity 的全平台/全类型/取值校验。
 func TestGetOutboundIdentity(t *testing.T) {
+	var nilAccount *Account
+	require.Equal(t, OutboundIdentityClient, nilAccount.GetOutboundIdentity())
 	require.Equal(t, OutboundIdentityClient, outboundIdentityTestAccount(1, "").GetOutboundIdentity())
 	require.Equal(t, OutboundIdentityClient, outboundIdentityTestAccount(1, "nonsense").GetOutboundIdentity())
 	require.Equal(t, OutboundIdentityHermes, outboundIdentityTestAccount(1, "hermes_agent").GetOutboundIdentity())
 	require.Equal(t, OutboundIdentityPlain, outboundIdentityTestAccount(1, "plain").GetOutboundIdentity())
 
+	// OAuth / SetupToken 等所有账号类型均支持出站身份改写。
 	oauth := outboundIdentityTestAccount(1, "hermes_agent")
 	oauth.Type = AccountTypeOAuth
-	require.Equal(t, OutboundIdentityClient, oauth.GetOutboundIdentity(), "OAuth 账号不受出站身份影响")
+	require.Equal(t, OutboundIdentityHermes, oauth.GetOutboundIdentity())
 
-	openai := outboundIdentityTestAccount(1, "hermes_agent")
-	openai.Platform = PlatformOpenAI
-	require.Equal(t, OutboundIdentityClient, openai.GetOutboundIdentity(), "非 Anthropic 平台不受影响")
+	// OpenAI / Gemini / Grok / Antigravity 等所有平台均支持出站身份改写。
+	for _, platform := range []string{PlatformOpenAI, PlatformGemini, PlatformGrok, PlatformAntigravity, PlatformDeepseek} {
+		acc := outboundIdentityTestAccount(1, "hermes_agent")
+		acc.Platform = platform
+		require.Equal(t, OutboundIdentityHermes, acc.GetOutboundIdentity(), "platform %s should support hermes_agent", platform)
+
+		accPlain := outboundIdentityTestAccount(2, "plain")
+		accPlain.Platform = platform
+		accPlain.Type = AccountTypeOAuth
+		require.Equal(t, OutboundIdentityPlain, accPlain.GetOutboundIdentity(), "platform %s oauth should support plain", platform)
+	}
 }
 
 // hermes_agent：header 整组替换为 Anthropic Python SDK 指纹，CC 特征头剥净。
@@ -166,4 +178,90 @@ func TestAnthropicPassthroughBuild_HermesIdentity(t *testing.T) {
 	assertStrippedMetadata(t, wire)
 	// 认证头保持账号语义。
 	require.Equal(t, "sk-key", getHeaderRaw(req.Header, "X-Api-Key"))
+}
+
+// 非 Anthropic 协议（OpenAI/Gemini/Grok 等）：hermes_agent 改写为 OpenAI Python SDK 指纹，
+// 剥离客户端特征头且不注入 anthropic-version / anthropic-beta，同时保留认证与协议头。
+func TestApplyGenericOutboundIdentityHeaders_Hermes(t *testing.T) {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer sk-openai")
+	h.Set("Chatgpt-Account-Id", "acct-123")
+	h.Set("OpenAI-Beta", "responses=experimental")
+	h.Set("User-Agent", "codex_cli_rs/0.145.2 (Darwin)")
+	h.Set("Originator", "codex_cli_rs")
+	h.Set("Version", "0.145.2")
+	h.Set("X-Codex-Beta-Features", "foo")
+	h.Set("X-App", "cli")
+	h.Set("X-Stainless-Lang", "js")
+	h.Set("X-Stainless-Helper-Method", "stream")
+
+	applyGenericOutboundIdentityHeaders(OutboundIdentityHermes, h)
+
+	require.Equal(t, "OpenAI/Python "+hermesOpenAISDKVersion(), getHeaderRaw(h, "User-Agent"))
+	require.Equal(t, "python", getHeaderRaw(h, "X-Stainless-Lang"))
+	require.Equal(t, hermesOpenAISDKVersion(), getHeaderRaw(h, "X-Stainless-Package-Version"))
+	require.Equal(t, "CPython", getHeaderRaw(h, "X-Stainless-Runtime"))
+	require.Equal(t, claude.HermesPythonVersion, getHeaderRaw(h, "X-Stainless-Runtime-Version"))
+	require.Equal(t, "false", getHeaderRaw(h, "X-Stainless-Async"))
+
+	// 不注入 Anthropic 专属头。
+	require.Empty(t, getHeaderRaw(h, "anthropic-version"))
+	require.Empty(t, getHeaderRaw(h, "anthropic-beta"))
+
+	// 客户端特征头必须剥净。
+	require.Empty(t, getHeaderRaw(h, "Originator"))
+	require.Empty(t, getHeaderRaw(h, "Version"))
+	require.Empty(t, getHeaderRaw(h, "X-Codex-Beta-Features"))
+	require.Empty(t, getHeaderRaw(h, "X-App"))
+	require.Empty(t, getHeaderRaw(h, "X-Stainless-Helper-Method"))
+
+	// 认证与协议必需头必须保留。
+	require.Equal(t, "Bearer sk-openai", getHeaderRaw(h, "Authorization"))
+	require.Equal(t, "acct-123", getHeaderRaw(h, "Chatgpt-Account-Id"))
+	require.Equal(t, "responses=experimental", getHeaderRaw(h, "OpenAI-Beta"))
+}
+
+// 非 Anthropic 协议：plain 剥离所有客户端/Stainless 特征头，仅保留朴素 UA 与认证头。
+func TestApplyGenericOutboundIdentityHeaders_Plain(t *testing.T) {
+	h := http.Header{}
+	h.Set("Authorization", "Bearer sk-openai")
+	h.Set("User-Agent", "codex_cli_rs/0.145.2 (Darwin)")
+	h.Set("Originator", "codex_cli_rs")
+	h.Set("X-Stainless-Lang", "python")
+	h.Set("X-Stainless-Async", "false")
+	h.Set("X-App", "cli")
+
+	applyGenericOutboundIdentityHeaders(OutboundIdentityPlain, h)
+
+	require.Equal(t, "sub2api-client/1.0", getHeaderRaw(h, "User-Agent"))
+	require.Empty(t, getHeaderRaw(h, "Originator"))
+	require.Empty(t, getHeaderRaw(h, "X-Stainless-Lang"))
+	require.Empty(t, getHeaderRaw(h, "X-Stainless-Async"))
+	require.Empty(t, getHeaderRaw(h, "X-App"))
+	require.Equal(t, "Bearer sk-openai", getHeaderRaw(h, "Authorization"))
+}
+
+// 非 Anthropic 协议：HeaderOverrides 在出站身份改写之后应用，保留最终决定权。
+func TestApplyGenericOutboundIdentity_HeaderOverridesPrecedence(t *testing.T) {
+	acc := &Account{
+		ID:       10,
+		Platform: PlatformOpenAI,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			credKeyHeaderOverrideEnabled: true,
+			credKeyHeaderOverrides: map[string]any{
+				"user-agent": "custom-override/1.0",
+			},
+		},
+		Extra: map[string]any{
+			"outbound_identity": OutboundIdentityHermes,
+		},
+	}
+
+	h := http.Header{}
+	applyAccountGenericOutboundIdentityHeaders(acc, h)
+	acc.ApplyHeaderOverrides(context.Background(), h)
+
+	require.Equal(t, "custom-override/1.0", getHeaderRaw(h, "User-Agent"))
+	require.Equal(t, "python", getHeaderRaw(h, "X-Stainless-Lang"))
 }

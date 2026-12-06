@@ -942,7 +942,7 @@ export default {
       anthropic: {
         outboundIdentity: '出站身份',
         outboundIdentityDesc:
-          '控制转发到上游时的客户端身份。默认透传客户端请求头；Hermes Agent 将出站统一改写为 Anthropic Python SDK 指纹（剥掉 Claude Code 特征头与 metadata）；朴素仅剥离 Claude Code 特征。',
+          '控制转发到上游时的客户端身份（适用于所有账号）。默认保持现状；Hermes Agent 将出站统一改写为 Python SDK 指纹（Anthropic 协议为 Anthropic Python SDK，OpenAI/其他协议为 OpenAI Python SDK）并剥离客户端特征头；朴素仅剥离客户端特征头。',
         outboundIdentityClient: '透传客户端（默认）',
         outboundIdentityHermes: 'Hermes Agent（Python SDK 指纹）',
         outboundIdentityPlain: '朴素（剥离特征）',

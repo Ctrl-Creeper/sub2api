@@ -605,6 +605,12 @@ func (s *GatewayService) buildCountTokensRequest(ctx context.Context, c *gin.Con
 		setHeaderRaw(req.Header, "anthropic-beta", finalBetaHeader)
 	}
 
+	// 出站身份改写（hermes_agent / plain）：整组替换透传的身份头。
+	// 位于覆写之前，保留账号级 HeaderOverrides 的最终决定权。
+	if identity := account.GetOutboundIdentity(); identity != OutboundIdentityClient {
+		applyAnthropicOutboundIdentityHeaders(identity, req.Header)
+	}
+
 	// 同步 X-Claude-Code-Session-Id 头：取 body 中已处理的 metadata.user_id 的 session_id 覆盖
 	if sessionHeader := getHeaderRaw(req.Header, "X-Claude-Code-Session-Id"); sessionHeader != "" {
 		if uid := gjson.GetBytes(body, "metadata.user_id").String(); uid != "" {

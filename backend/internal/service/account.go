@@ -2424,20 +2424,21 @@ func (a *Account) IsAnthropicAPIKeyPassthroughEnabled() bool {
 }
 
 // 出站身份（accounts.extra.outbound_identity）：
-//   - client（缺省）：现状——白名单透传客户端请求头；
-//   - hermes_agent：出站统一改写为 Hermes Agent / Anthropic Python SDK 指纹，
-//     并剥离 Claude Code 客户端特征头与 body 中的 metadata；
-//   - plain：仅剥离 Claude Code 特征，不注入替代身份（朴素 JSON 客户端）。
+//   - client（缺省）：现状——透传或沿用平台默认出站请求头；
+//   - hermes_agent：出站统一改写为 Hermes Agent Python SDK 指纹
+//     （Anthropic 协议为 Anthropic Python SDK，OpenAI/其它协议为 OpenAI Python SDK），
+//     并剥离客户端特征头（Anthropic 协议同时剥离 body 中的 metadata）；
+//   - plain：仅剥离客户端特征头，不注入替代身份（朴素 JSON 客户端）。
 const (
 	OutboundIdentityClient = "client"
 	OutboundIdentityHermes = "hermes_agent"
 	OutboundIdentityPlain  = "plain"
 )
 
-// GetOutboundIdentity 返回 Anthropic API Key 账号的出站身份。
-// 非目标平台返回 client（现状语义），字段缺失或非法值同样回退 client。
+// GetOutboundIdentity 返回账号的出站身份（适用于所有平台与账号类型）。
+// 字段缺失或非法值均回退 client（现状语义）。
 func (a *Account) GetOutboundIdentity() string {
-	if a == nil || a.Platform != PlatformAnthropic || a.Type != AccountTypeAPIKey {
+	if a == nil {
 		return OutboundIdentityClient
 	}
 	v := strings.TrimSpace(a.getExtraString("outbound_identity"))

@@ -1596,6 +1596,8 @@ func buildGrokResponsesRequest(ctx context.Context, c *gin.Context, account *Acc
 			req.Header.Set("OpenAI-Beta", v)
 		}
 	}
+	// 出站身份改写（hermes_agent / plain）：位于默认头之后、账号级 HeaderOverrides 之前。
+	applyAccountGenericOutboundIdentityHeaders(account, req.Header)
 	// 账号级请求头覆写最后应用，使配置值优先于上面的内置默认头；
 	// 打到官方 CLI 网关时身份头仍由共享传输层最终强制。
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
