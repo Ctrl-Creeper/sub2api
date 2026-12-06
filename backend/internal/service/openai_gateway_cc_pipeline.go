@@ -262,6 +262,9 @@ func (s *OpenAIGatewayService) sendCCUpstreamRequest(
 	applyOpenCodeUpstreamUserAgent(account, targetURL, upstreamReq.Header)
 	applyOpenAIChatSessionIDHeader(c, account, upstreamReq.Header, body)
 
+	// 出站身份改写（hermes_agent / plain）：位于内置默认头之后、账号级 HeaderOverrides 之前。
+	applyAccountGenericOutboundIdentityHeaders(account, upstreamReq.Header)
+
 	// 账号级请求头覆写：放在所有内置默认头（含 Grok CLI 身份头）之后应用，
 	// 使配置值获得除共享传输层强制头之外的最高优先级。
 	account.ApplyHeaderOverrides(upstreamReq.Context(), upstreamReq.Header)

@@ -180,6 +180,9 @@ func (s *OpenAIGatewayService) buildOpenAIWSHeaders(
 		enforceCodexIdentityHeadersWithUA(headers, s.codexIdentityOverrideUA(account))
 	}
 
+	// 出站身份改写（hermes_agent / plain）：位于终态收口之后、账号级 HeaderOverrides 之前。
+	applyAccountGenericOutboundIdentityHeaders(account, headers)
+
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）。
 	// 覆盖所有 WS 模式（ctx_pool/dedicated/passthrough）的握手头。
 	// 握手头是连接级的：按连接作用域解析变量（不含 request_id），连接池再按

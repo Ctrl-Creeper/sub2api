@@ -824,7 +824,7 @@ export default {
       anthropic: {
         outboundIdentity: 'Outbound identity',
         outboundIdentityDesc:
-          'Controls the client identity forwarded upstream. Default passes client headers through; Hermes Agent rewrites outbound traffic to the Anthropic Python SDK fingerprint (strips Claude Code headers and metadata); Plain only strips Claude Code markers.',
+          'Controls the client identity forwarded upstream for all accounts. Default keeps current behavior; Hermes Agent rewrites outbound headers to the Python SDK fingerprint (Anthropic SDK for Anthropic protocol, OpenAI SDK for OpenAI/other protocols) and strips client markers; Plain only strips client markers.',
         outboundIdentityClient: 'Pass through client (default)',
         outboundIdentityHermes: 'Hermes Agent (Python SDK fingerprint)',
         outboundIdentityPlain: 'Plain (strip markers)',

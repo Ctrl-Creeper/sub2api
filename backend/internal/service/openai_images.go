@@ -946,6 +946,8 @@ func (s *OpenAIGatewayService) buildOpenAIImagesRequest(
 	if strings.TrimSpace(contentType) != "" {
 		req.Header.Set("Content-Type", contentType)
 	}
+	// 出站身份改写（hermes_agent / plain）：位于透传头之后、账号级 HeaderOverrides 之前。
+	applyAccountGenericOutboundIdentityHeaders(account, req.Header)
 	// 账号级请求头覆写（仅 openai api_key 账号启用时生效；OAuth 路径 no-op）
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
 	return req, nil

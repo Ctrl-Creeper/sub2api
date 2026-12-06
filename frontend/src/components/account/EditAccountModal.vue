@@ -2439,7 +2439,7 @@
       </div>
 
       <div
-        v-if="account?.platform === 'anthropic' && account?.type === 'apikey'"
+        v-if="account"
         class="border-t border-gray-200 pt-4 dark:border-dark-600"
       >
         <div class="flex items-center justify-between gap-4">
@@ -2449,7 +2449,7 @@
               {{ t('admin.accounts.anthropic.outboundIdentityDesc') }}
             </p>
           </div>
-          <select v-model="anthropicOutboundIdentity" class="input w-52 text-sm">
+          <select v-model="outboundIdentity" class="input w-52 text-sm">
             <option value="client">{{ t('admin.accounts.anthropic.outboundIdentityClient') }}</option>
             <option value="hermes_agent">{{ t('admin.accounts.anthropic.outboundIdentityHermes') }}</option>
             <option value="plain">{{ t('admin.accounts.anthropic.outboundIdentityPlain') }}</option>
@@ -4228,7 +4228,13 @@ const codexImageToolMode = ref<CodexImageToolMode>('inherit')
 type AnthropicAPIKeyAuthScheme = 'x_api_key' | 'authorization_bearer'
 const anthropicPassthroughEnabled = ref(false)
 const anthropicAPIKeyAuthScheme = ref<AnthropicAPIKeyAuthScheme>('x_api_key')
-const anthropicOutboundIdentity = ref<'client' | 'hermes_agent' | 'plain'>('client')
+type OutboundIdentityMode = 'client' | 'hermes_agent' | 'plain'
+const outboundIdentity = ref<OutboundIdentityMode>('client')
+function readOutboundIdentity(extra?: Record<string, unknown>): OutboundIdentityMode {
+  return extra?.outbound_identity === 'hermes_agent' || extra?.outbound_identity === 'plain'
+    ? extra.outbound_identity
+    : 'client'
+}
 const webSearchEmulationMode = ref('default')
 const webSearchGlobalEnabled = ref(false)
 const {
@@ -4747,10 +4753,7 @@ const syncFormFromAccount = (newAccount: Account | null) => {
   codexImageToolMode.value = 'inherit'
   anthropicPassthroughEnabled.value = false
   anthropicAPIKeyAuthScheme.value = 'x_api_key'
-  anthropicOutboundIdentity.value =
-    extra?.outbound_identity === 'hermes_agent' || extra?.outbound_identity === 'plain'
-      ? extra.outbound_identity
-      : 'client'
+  outboundIdentity.value = readOutboundIdentity(extra)
   webSearchEmulationMode.value = 'default'
   if (newAccount.platform === 'openai' && (newAccount.type === 'oauth' || newAccount.type === 'setup-token' || newAccount.type === 'apikey')) {
     openaiPassthroughEnabled.value = extra?.openai_passthrough === true || extra?.openai_oauth_passthrough === true
@@ -6284,11 +6287,6 @@ const handleSubmit = async () => {
       } else {
         delete newExtra.anthropic_apikey_auth_scheme
       }
-      if (anthropicOutboundIdentity.value === 'client') {
-        delete newExtra.outbound_identity
-      } else {
-        newExtra.outbound_identity = anthropicOutboundIdentity.value
-      }
       if (webSearchEmulationMode.value === 'default') {
         delete newExtra.web_search_emulation
       } else {
@@ -6501,6 +6499,18 @@ const handleSubmit = async () => {
         newExtra.upstream_request_id_header = nextUpstreamRequestIdHeader
       } else {
         delete newExtra.upstream_request_id_header
+      }
+      updatePayload.extra = newExtra
+    }
+
+    // 出站身份（所有平台/类型账号均支持），只在改动时写回 extra。
+    if (outboundIdentity.value !== readOutboundIdentity(props.account.extra as Record<string, unknown> | undefined)) {
+      const currentExtra = (updatePayload.extra as Record<string, unknown>) || (props.account.extra as Record<string, unknown>) || {}
+      const newExtra: Record<string, unknown> = { ...currentExtra }
+      if (outboundIdentity.value === 'client') {
+        delete newExtra.outbound_identity
+      } else {
+        newExtra.outbound_identity = outboundIdentity.value
       }
       updatePayload.extra = newExtra
     }
