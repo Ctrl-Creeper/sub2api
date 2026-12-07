@@ -919,7 +919,7 @@ describe('UseKeyModal', () => {
     await flushPromises()
 
     expect(fetchMock).toHaveBeenCalledWith(
-      'https://example.com/v1/models?client_version=0.158.0',
+      'https://example.com/v1/models?format=codex',
       expect.objectContaining({
         headers: expect.objectContaining({ Authorization: 'Bearer sk-composite-test' })
       })
@@ -1199,7 +1199,7 @@ describe('UseKeyModal', () => {
       expect(prompt).toContain('on this machine (Windows)')
       expect(prompt).toContain('### Config file: %userprofile%\\.codex')
       expect(prompt).toContain('model_catalog_json at %userprofile%\\.codex\\codex-models.json')
-      expect(prompt).toContain('GET https://example.com/v1/models?client_version=')
+      expect(prompt).toContain('GET https://example.com/v1/models?format=codex')
     })
 
     it('points both Antigravity OpenCode providers at the real user config file', async () => {
