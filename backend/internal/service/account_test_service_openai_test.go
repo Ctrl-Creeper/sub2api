@@ -253,7 +253,7 @@ func TestAccountTestService_OpenAITextProbeRequiresVisibleOutput(t *testing.T) {
 				Credentials: map[string]any{"api_key": "test-key", "base_url": "https://compat-upstream.example/v1"},
 				Extra:       map[string]any{openai_compat.ExtraKeyResponsesSupported: tc.responses},
 			}
-			err := svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", AccountTestModeDefault)
+			err := svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", AccountTestModeDefault, false)
 			require.Len(t, upstream.requests, 1)
 			if tc.success {
 				require.NoError(t, err)
@@ -585,7 +585,7 @@ func TestAccountTestService_OfficialOpenAIAPIKeyResponsesUsesStandardRequest(t *
 				Extra:       map[string]any{openai_compat.ExtraKeyResponsesSupported: true},
 			}
 
-			require.NoError(t, svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", ""))
+			require.NoError(t, svc.testOpenAIAccountConnection(ctx, account, "gpt-5.4", "", "", false))
 			require.Len(t, upstream.requests, 1)
 			req := upstream.requests[0]
 			require.Equal(t, openaiPlatformAPIURL, req.URL.String())

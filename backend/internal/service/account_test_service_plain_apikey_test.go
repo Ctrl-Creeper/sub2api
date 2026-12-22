@@ -156,7 +156,9 @@ func TestAccountTestService_OpenAIPlainAPIKeyTestOmitsCodexProbeHeaders(t *testi
 	resp := &http.Response{
 		StatusCode: http.StatusOK,
 		Header:     http.Header{"Content-Type": []string{"text/event-stream"}},
-		Body: io.NopCloser(strings.NewReader(`data: {"type":"response.completed"}
+		Body: io.NopCloser(strings.NewReader(`data: {"type":"response.output_text.delta","delta":"hi"}
+
+data: {"type":"response.completed"}
 
 `)),
 	}
