@@ -219,44 +219,14 @@ func (s *AccountTestService) FetchOpenAIAccountModels(ctx context.Context, accou
 		}
 	}
 	// Codex discovery lists Responses drivers, not image_generation tool models.
-	// Add locally supported image choices only to the OAuth test picker; keep the
+	// Add locally supported image choices only for OAuth accounts; keep the
 	// shared upstream catalog and API-key discovery authoritative.
 	if account != nil && account.IsOpenAIOAuthLike() {
-		passthrough := account.IsOpenAIPassthroughEnabled()
-		seen := make(map[string]bool, len(payload.Data))
+		seen := make(map[string]struct{}, len(payload.Data))
 		for _, model := range payload.Data {
-			seen[model.ID] = true
+			seen[model.ID] = struct{}{}
 		}
-		for _, model := range openai.DefaultModels {
-			if IsGPTImageGenerationModel(model.ID) && account.IsModelSupported(model.ID) && !seen[model.ID] {
-				if !passthrough && !IsGPTImageGenerationModel(account.GetMappedModel(model.ID)) {
-					continue
-				}
-				payload.Data = append(payload.Data, model)
-				seen[model.ID] = true
-			}
-		}
-		// Image models that a configured alias points at are absent from the Codex
-		// manifest, so the projection alone cannot surface them. Resolve each public
-		// name to its target and keep the entry when that target is an image model.
-		// Judging by the target rather than the public name keeps a lookalike name
-		// (for example an alias spelled "gpt-image-*" that maps to a text model)
-		// from being synthesized into the picker.
-		// Passthrough keeps native image names without applying mapping targets.
-		for publicID := range account.GetModelMapping() {
-			if strings.Contains(publicID, "*") || seen[publicID] {
-				continue
-			}
-			target := publicID
-			if !passthrough {
-				target = account.GetMappedModel(publicID)
-			}
-			if !IsGPTImageGenerationModel(target) {
-				continue
-			}
-			payload.Data = append(payload.Data, openai.Model{ID: publicID, Object: "model", Type: "model", OwnedBy: "openai", DisplayName: openaiCodexDisplayName(publicID)})
-			seen[publicID] = true
-		}
+		payload.Data = append(payload.Data, openAIOAuthSupplementImageModels(account, seen)...)
 	}
 	return payload.Data, nil
 }
@@ -383,8 +353,107 @@ func createTestPayload(modelID string) (map[string]any, error) {
 	return payload, nil
 }
 
-// TestAccountConnection tests an account's connection by sending a test request
-// All account types use full Claude Code client characteristics, only auth header differs
+// isOfficialAnthropicAPIBaseURL reports whether baseURL targets Anthropic's
+// official API host (api.anthropic.com) or is empty (which defaults to it).
+// Custom third-party relay hosts return false so relays that enforce Claude
+// Code client validation continue receiving the Claude Code probe.
+func isOfficialAnthropicAPIBaseURL(baseURL string) bool {
+	trimmed := strings.TrimSpace(baseURL)
+	if trimmed == "" {
+		return true
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return false
+	}
+	host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
+	return host == "api.anthropic.com"
+}
+
+func shouldUseStandardAnthropicAPIKeyProbe(account *Account) bool {
+	if account == nil || account.Type != AccountTypeAPIKey {
+		return false
+	}
+	return isOfficialAnthropicAPIBaseURL(account.GetBaseURL())
+}
+
+func createClaudeAccountTestPayload(account *Account, modelID string) (map[string]any, error) {
+	if shouldUseStandardAnthropicAPIKeyProbe(account) {
+		return map[string]any{
+			"model":      modelID,
+			"messages":   []map[string]any{{"role": "user", "content": "hi"}},
+			"max_tokens": 128,
+			"stream":     true,
+		}, nil
+	}
+	return createTestPayload(modelID)
+}
+
+// applyClaudeAccountTestHeaders sets the connectivity-test headers. plainRequest /
+// hermesIdentity (fork outbound identities) replace the Claude Code fingerprint.
+func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, account *Account, authToken, requestModel string, plainRequest, hermesIdentity bool) error {
+	if req == nil || account == nil {
+		return nil
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	standardProbe := !account.IsOAuth() && shouldUseStandardAnthropicAPIKeyProbe(account)
+	switch {
+	case hermesIdentity:
+		// Hermes 指纹：Anthropic Python SDK 头集 + Hermes 的 beta 两项。
+		for key, value := range claude.HermesHeaders() {
+			req.Header.Set(key, value)
+		}
+	case plainRequest:
+		// 朴素模式仍显式设置 UA，避免 Go 默认补 Go-http-client/1.1。
+		req.Header.Set("User-Agent", "sub2api-connectivity-test/1.0")
+	case !standardProbe:
+		// OAuth and third-party Anthropic-compatible relays (e.g. Claude Code-only
+		// relays or cascaded Sub2API groups) often enforce Claude Code client headers.
+		for key, value := range claude.DefaultHeaders() {
+			req.Header.Set(key, value)
+		}
+	}
+
+	claudeCodeBeta := !plainRequest && !hermesIdentity
+	if account.IsOAuth() {
+		if claudeCodeBeta {
+			req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
+		}
+		req.Header.Set("Authorization", "Bearer "+authToken)
+	} else {
+		if claudeCodeBeta && !standardProbe {
+			req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
+		}
+		// Ollama Cloud Anthropic 兼容端点按实际 base_url 强制 Bearer，
+		// 其余保持 extra/default 行为。
+		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
+	}
+
+	// Test the betas actually requested by the probe. As in Forward, policy
+	// matches the original model and account-level overrides are applied last.
+	header := req.Header.Get("anthropic-beta")
+	if header != "" && account.Platform == PlatformAnthropic && !account.IsAnthropicAPIKeyPassthroughEnabled() {
+		policy := evaluateAnthropicBetaPolicy(req.Context(), s.settingService, header, account, requestModel)
+		if policy.blockErr != nil {
+			return policy.blockErr
+		}
+		if filtered := stripBetaTokensWithSet(header, mergeDropSets(policy.filterSet)); filtered != "" {
+			req.Header.Set("anthropic-beta", filtered)
+		} else {
+			req.Header.Del("anthropic-beta")
+		}
+	}
+
+	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
+	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	return nil
+}
+
+// TestAccountConnection tests an account's connection by sending a test request.
+// Official Anthropic API keys (api.anthropic.com) use standard API probes;
+// OAuth and third-party Anthropic relays retain Claude Code probes.
 // modelID is optional - if empty, defaults to claude.DefaultTestModel
 // mode is optional - "compact" routes OpenAI accounts to the /responses/compact probe path
 // opts is optional media (image/audio data URLs for real generation / STT).
@@ -589,6 +658,7 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		testModelID = claude.DefaultTestModel
 	}
 
+	requestModel := testModelID
 	// API Key 账号测试连接时也需要应用通配符模型映射。
 	if account.Type == "apikey" {
 		testModelID = account.GetMappedModel(testModelID)
@@ -642,13 +712,13 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 	plainRequest := (plainAPIKey && account.Type == AccountTypeAPIKey) || account.GetOutboundIdentity() == OutboundIdentityPlain
 	hermesIdentity := account.GetOutboundIdentity() == OutboundIdentityHermes
 
-	// Create payload (plain JSON for plain/hermes mode, Claude Code style otherwise)
+	// Create payload (plain JSON for plain/hermes mode, otherwise the upstream probe)
 	var payload map[string]any
 	var err error
 	if plainRequest || hermesIdentity {
 		payload, err = createPlainTestPayload(testModelID)
 	} else {
-		payload, err = createTestPayload(testModelID)
+		payload, err = createClaudeAccountTestPayload(account, testModelID)
 	}
 	if err != nil {
 		return s.sendErrorAndEnd(c, "Failed to create test payload")
@@ -663,45 +733,9 @@ func (s *AccountTestService) testClaudeAccountConnection(c *gin.Context, account
 		return s.sendErrorAndEnd(c, "Failed to create request")
 	}
 
-	// Set common headers
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("anthropic-version", "2023-06-01")
-
-	// Apply client identity headers
-	if hermesIdentity {
-		// Hermes 指纹：Anthropic Python SDK 头集 + Hermes 的 beta 两项。
-		for key, value := range claude.HermesHeaders() {
-			req.Header.Set(key, value)
-		}
-	} else if !plainRequest {
-		for key, value := range claude.DefaultHeaders() {
-			req.Header.Set(key, value)
-		}
-	} else {
-		// 朴素模式仍显式设置 UA，避免 Go 默认补 Go-http-client/1.1。
-		req.Header.Set("User-Agent", "sub2api-connectivity-test/1.0")
+	if err := s.applyClaudeAccountTestHeaders(req, account, authToken, requestModel, plainRequest, hermesIdentity); err != nil {
+		return s.sendErrorAndEnd(c, err.Error())
 	}
-
-	// Set authentication header
-	if account.IsOAuth() {
-		if !plainRequest && !hermesIdentity {
-			req.Header.Set("anthropic-beta", claude.DefaultBetaHeader)
-		}
-		req.Header.Set("Authorization", "Bearer "+authToken)
-	} else if plainRequest {
-		// 朴素模式不携带 anthropic-beta（无 claude-code / oauth token）
-		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
-	} else if hermesIdentity {
-		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
-	} else {
-		req.Header.Set("anthropic-beta", claude.APIKeyBetaHeader)
-		// Ollama Cloud Anthropic 兼容端点按实际 base_url 强制 Bearer，
-		// 其余保持 extra/default 行为。
-		setAnthropicAPIKeyAuthHeader(req.Header, account, authToken, account.GetBaseURL())
-	}
-
-	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
-	account.ApplyHeaderOverrides(req.Context(), req.Header)
 
 	// Get proxy URL
 	proxyURL := ""
@@ -1006,8 +1040,11 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if isOAuth {
 		upstreamTestModelID = normalizeOpenAIModelForUpstream(credentialAccount, testModelID)
 	}
+	// A standard Platform API connectivity test must not identify as Codex:
+	// an organization can have Responses access without Codex API-key access.
+	officialAPIKey := credentialAccount.IsOpenAIApiKey() && isOfficialOpenAIModelsBaseURL(apiURL)
 	payload := createOpenAITestPayload(upstreamTestModelID, isOAuth)
-	if plainRequest {
+	if plainRequest || officialAPIKey {
 		delete(payload, "instructions")
 	}
 	payloadBytes, _ := json.Marshal(payload)
@@ -1029,7 +1066,7 @@ func (s *AccountTestService) testOpenAIAccountConnection(c *gin.Context, account
 	if !isOAuth && plainRequest {
 		// 朴素模式：不带 Codex 探测头，显式设 UA 避免 Go 默认补 Go-http-client/1.1。
 		req.Header.Set("User-Agent", "sub2api-connectivity-test/1.0")
-	} else if !isOAuth {
+	} else if !isOAuth && !officialAPIKey {
 		applyOpenAICodexProbeHeaders(req.Header)
 	}
 	if credentialAccount.IsOpenAIAgentIdentity() {
@@ -2930,7 +2967,7 @@ func createOpenAITestPayload(modelID string, isOAuth bool) map[string]any {
 		payload["store"] = false
 	}
 
-	// All accounts require instructions for Responses API
+	// Codex and compatible upstreams use the default Codex instructions.
 	payload["instructions"] = openai.DefaultInstructions
 
 	return payload
@@ -3014,15 +3051,22 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 	reader := bufio.NewReader(body)
 	seenJSON := false
 	seenFinish := false
+	seenText := false
+	complete := func() error {
+		if !seenText {
+			return s.sendErrorAndEnd(c, "Chat Completions test finished without text output")
+		}
+		s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
+		s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
+		return nil
+	}
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil {
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
 				if seenFinish {
-					s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
+					return complete()
 				}
 				if seenJSON {
 					return s.sendErrorAndEnd(c, "Chat Completions stream from /v1/chat/completions ended before [DONE]")
@@ -3039,9 +3083,7 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
-			s.sendEvent(c, TestEvent{Type: "status", Text: "已通过 /v1/chat/completions 验证"})
-			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-			return nil
+			return complete()
 		}
 
 		var data map[string]any
@@ -3069,11 +3111,13 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 			}
 			if delta, ok := choice["delta"].(map[string]any); ok {
 				if text, ok := delta["content"].(string); ok && text != "" {
+					seenText = seenText || strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
-			if message, ok := choice["message"].(map[string]any); ok {
+			if message, ok := choice["message"].(map[string]any); ok && !seenText {
 				if text, ok := message["content"].(string); ok && text != "" {
+					seenText = strings.TrimSpace(text) != ""
 					s.sendEvent(c, TestEvent{Type: "content", Text: text})
 				}
 			}
@@ -3087,16 +3131,13 @@ func (s *AccountTestService) processOpenAIChatCompletionsStream(c *gin.Context, 
 // processOpenAIStream processes the SSE stream from OpenAI Responses API
 func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader) error {
 	reader := bufio.NewReader(body)
-	seenCompleted := false
+	seenText := false
+	var doneText, itemText strings.Builder
 
 	for {
 		line, err := reader.ReadString('\n')
-		if err != nil {
+		if err != nil && (err != io.EOF || len(line) == 0) {
 			if err == io.EOF {
-				if seenCompleted {
-					s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-					return nil
-				}
 				return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 			}
 			return s.sendErrorAndEnd(c, fmt.Sprintf("Stream read error: %s", err.Error()))
@@ -3109,10 +3150,6 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 
 		jsonStr := sseDataPrefix.ReplaceAllString(line, "")
 		if jsonStr == "[DONE]" {
-			if seenCompleted {
-				s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
-				return nil
-			}
 			return s.sendErrorAndEnd(c, "Stream ended before response.completed")
 		}
 
@@ -3127,9 +3164,41 @@ func (s *AccountTestService) processOpenAIStream(c *gin.Context, body io.Reader)
 		case "response.output_text.delta":
 			// OpenAI Responses API uses "delta" field for text content
 			if delta, ok := data["delta"].(string); ok && delta != "" {
+				seenText = seenText || strings.TrimSpace(delta) != ""
 				s.sendEvent(c, TestEvent{Type: "content", Text: delta})
 			}
+		case "response.output_text.done":
+			if text, ok := data["text"].(string); ok && !seenText {
+				_, _ = doneText.WriteString(text)
+			}
+		case "response.output_item.done":
+			if !seenText && doneText.Len() == 0 {
+				_, _ = itemText.WriteString(extractOpenAIResponsesCompletedText(map[string]any{"output": []any{data["item"]}}))
+			}
 		case "response.completed", "response.done":
+			response, _ := data["response"].(map[string]any)
+			switch response["status"] {
+			case "failed", "cancelled", "incomplete":
+				return s.sendErrorAndEnd(c, "Responses test ended without a successful completion")
+			}
+			// Compatible endpoints sometimes send the full answer only at
+			// completion. Never echo a terminal copy of streamed text.
+			if !seenText {
+				text, _ := response["output_text"].(string)
+				if strings.TrimSpace(text) == "" {
+					text = extractOpenAIResponsesCompletedText(response)
+				}
+				if strings.TrimSpace(text) == "" {
+					text = doneText.String()
+				}
+				if strings.TrimSpace(text) == "" {
+					text = itemText.String()
+				}
+				if strings.TrimSpace(text) == "" {
+					return s.sendErrorAndEnd(c, "Responses test finished without text output")
+				}
+				s.sendEvent(c, TestEvent{Type: "content", Text: text})
+			}
 			s.sendEvent(c, TestEvent{Type: "test_complete", Success: true})
 			return nil
 		case "response.failed":
