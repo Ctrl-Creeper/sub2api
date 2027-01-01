@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,9 +12,12 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
 )
 
 const (
+	commandCodeSessionHeader      = "CommandCode-Session-Id"
+	deepSeekHarnessSessionHeader  = "X-DeepSeek-Harness-Session-Id"
 	openCodeSessionHeader         = "X-OpenCode-Session"
 	openCodeInboundBodyContextKey = "opencode_inbound_body"
 
@@ -26,6 +30,7 @@ const (
 )
 
 var (
+	commandCodeSessionPattern       = regexp.MustCompile(`^[!-~]([ -~]{0,254}[!-~])?$`)
 	openCodeUserAgentVersionPattern = regexp.MustCompile(`^\d+\.\d+\.\d+$`)
 
 	// openCodeUpstreamUserAgent 是发往官方 OpenCode 上游的规范 User-Agent。
@@ -109,6 +114,9 @@ func applyOpenCodeSessionHeader(c *gin.Context, account *Account, targetURL stri
 	if account == nil || account.Type != AccountTypeAPIKey || headers == nil {
 		return
 	}
+	if applyCommandCodeSessionHeader(c, account, targetURL, headers, bodies...) {
+		return
+	}
 	if !shouldSendOpenCodeSessionHeader(account, targetURL) {
 		return
 	}
@@ -124,6 +132,105 @@ func applyOpenCodeSessionHeader(c *gin.Context, account *Account, targetURL stri
 		}
 	}
 	headers.Set(openCodeSessionHeader, sessionID)
+}
+
+// applyCommandCodeSessionHeader sets the printable ASCII session ID that Command
+// Code requires on inference requests, and reports whether targetURL is Command
+// Code. It matches the host, not the platform: deepseek / zhipu / minimax /
+// anthropic accounts may all point there.
+// https://commandcode.ai/docs/provider#session-id
+//
+// Priority: account override (sent verbatim), caller session signals, then the
+// opening of the conversation, which later turns repeat. Caller values are hashed
+// with the API key: keys sharing one account may reuse an ID such as "default",
+// and metadata.user_id may identify a person. A random UUID is last-resort only.
+func applyCommandCodeSessionHeader(c *gin.Context, account *Account, targetURL string, headers http.Header, bodies ...[]byte) bool {
+	if account == nil || account.Type != AccountTypeAPIKey || headers == nil || !isOfficialCommandCodeHost(targetURL) {
+		return false
+	}
+	if commandCodeSessionPattern.MatchString(existingSessionHeader(headers, commandCodeSessionHeader)) {
+		return true
+	}
+	seed := commandCodeClientSessionID(c, bodies...)
+	if seed != "" {
+		seed = "client:" + seed
+	} else if seed = commandCodeContentSeed(bodies...); seed != "" {
+		seed = "content:" + seed
+	}
+	id := uuid.NewString()
+	if seed != "" {
+		id = generateSessionUUID(fmt.Sprintf("commandcode:%d:%s", getAPIKeyIDFromContext(c), seed))
+	}
+	deleteOpenAIHeaderEqualFold(headers, commandCodeSessionHeader)
+	headers.Set(commandCodeSessionHeader, id)
+	return true
+}
+
+func commandCodeClientSessionID(c *gin.Context, bodies ...[]byte) string {
+	if c != nil && c.Request != nil {
+		for _, name := range []string{commandCodeSessionHeader, deepSeekHarnessSessionHeader} {
+			if id := sanitizeSessionID(c.GetHeader(name)); id != "" {
+				return id
+			}
+		}
+	}
+	return resolveOpenCodeSessionID(c, nil, false, append(openCodeInboundBodies(c), bodies...)...)
+}
+
+// commandCodeContentSeed returns the system prompt and first user message of the
+// last body that has a user message (callers pass the pre-conversion body last,
+// and conversion may hoist later system messages). It leaves out what may change between turns
+// of one conversation: model, tools, cache_control markers, and string versus
+// block-array content.
+//
+// ponytail: chats under one API key with the same opening share an ID, and
+// previous_response_id chains get a new one per turn; a client-sent session ID
+// fixes both.
+func commandCodeContentSeed(bodies ...[]byte) string {
+	for i := len(bodies) - 1; i >= 0; i-- {
+		root := parseRawJSONView(bodies[i])
+		var system, user strings.Builder
+		writeCommandCodeSeedContent(&system, root.Get("system"))
+		writeCommandCodeSeedContent(&system, root.Get("instructions"))
+
+		turns := root.Get("messages")
+		if !turns.IsArray() {
+			turns = root.Get("input")
+		}
+		if turns.Type == gjson.String {
+			writeCommandCodeSeedContent(&user, turns)
+		} else {
+			turns.ForEach(func(_, turn gjson.Result) bool {
+				switch turn.Get("role").String() {
+				case "system", "developer":
+					writeCommandCodeSeedContent(&system, turn.Get("content"))
+				case "user":
+					writeCommandCodeSeedContent(&user, turn.Get("content"))
+					return false
+				}
+				return true
+			})
+		}
+		if user.Len() > 0 {
+			return system.String() + "|user|" + user.String()
+		}
+	}
+	return ""
+}
+
+func writeCommandCodeSeedContent(b *strings.Builder, content gjson.Result) {
+	if content.Type == gjson.String {
+		_, _ = b.WriteString(content.String())
+		return
+	}
+	content.ForEach(func(_, part gjson.Result) bool {
+		if text := part.Get("text"); text.Exists() {
+			_, _ = b.WriteString(text.String())
+		} else if raw, err := sjson.Delete(part.Raw, "cache_control"); err == nil {
+			_, _ = b.WriteString(raw)
+		}
+		return true
+	})
 }
 
 func shouldSendOpenCodeSessionHeader(account *Account, targetURL string) bool {
@@ -211,7 +318,7 @@ func resolveOpenCodeSessionID(c *gin.Context, headers http.Header, generate bool
 			return sessionID
 		}
 	}
-	if sessionID := sanitizeSessionID(existingOpenCodeSessionHeader(headers)); sessionID != "" {
+	if sessionID := sanitizeSessionID(existingSessionHeader(headers, openCodeSessionHeader)); sessionID != "" {
 		return sessionID
 	}
 	if generate {
@@ -263,12 +370,12 @@ func openCodeSessionHintBody(promptCacheKey string) []byte {
 	return []byte(`{"prompt_cache_key":` + string(encoded) + `}`)
 }
 
-func existingOpenCodeSessionHeader(headers http.Header) string {
+func existingSessionHeader(headers http.Header, name string) string {
 	if headers == nil {
 		return ""
 	}
 	for key, values := range headers {
-		if strings.EqualFold(key, openCodeSessionHeader) && len(values) > 0 {
+		if strings.EqualFold(key, name) && len(values) > 0 {
 			return values[0]
 		}
 	}
