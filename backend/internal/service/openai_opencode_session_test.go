@@ -652,3 +652,108 @@ func TestCommandCodeSessionHeader(t *testing.T) {
 		require.Len(t, headers.Get(commandCodeSessionHeader), 36)
 	}
 }
+
+func TestCommandCodeSessionFallbackIsStablePerConversation(t *testing.T) {
+	const target = "https://api.commandcode.ai/provider/v1/chat/completions"
+	account := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	sessionID := func(apiKeyID int64, body string) string {
+		c := newOpenCodeSessionTestContext(t, "")
+		c.Set("api_key", &APIKey{ID: apiKeyID})
+		headers := make(http.Header)
+		applyOpenCodeSessionHeader(c, account, target, headers, []byte(body))
+		return headers.Get(commandCodeSessionHeader)
+	}
+
+	first := sessionID(1, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
+	require.Len(t, first, 36)
+	require.Equal(t, first, sessionID(1, `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"yo"},{"role":"user","content":"more"}]}`))
+	require.NotEqual(t, first, sessionID(1, `{"model":"m","messages":[{"role":"user","content":"other"}]}`))
+	require.NotEqual(t, first, sessionID(2, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+}
+
+// 账号平台是 deepseek、base_url 指向 Command Code：三种出站协议都必须带会话头。
+func TestDeepSeekAccountPointingAtCommandCodeSendsSessionID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	account := &Account{
+		ID:       883,
+		Platform: PlatformDeepseek,
+		Type:     AccountTypeAPIKey,
+		Credentials: map[string]any{
+			"api_key":  "token",
+			"base_url": "https://api.commandcode.ai/provider/",
+		},
+	}
+	body := []byte(`{"model":"deepseek/deepseek-v4-flash","messages":[{"role":"user","content":"hi"}]}`)
+	responsesBody := []byte(`{"model":"deepseek/deepseek-v4-flash","input":"hi"}`)
+	const base = "https://api.commandcode.ai/provider/v1"
+
+	builders := map[string]func(*testing.T, *gin.Context) *http.Request{
+		"chat_completions": func(t *testing.T, c *gin.Context) *http.Request {
+			upstream := &openCodeSessionHTTPUpstream{}
+			svc := openCodeSessionTestService()
+			svc.httpUpstream = upstream
+			resp, err := svc.sendCCUpstreamRequest(context.Background(), c, account, base+"/chat/completions", body, false, "token", "", "")
+			require.NoError(t, err)
+			require.NoError(t, resp.Body.Close())
+			return upstream.request
+		},
+		"responses": func(t *testing.T, c *gin.Context) *http.Request {
+			req, err := openCodeSessionTestService().buildUpstreamRequest(context.Background(), c, account, responsesBody, "token", false, "", false)
+			require.NoError(t, err)
+			return req
+		},
+		"messages": func(t *testing.T, c *gin.Context) *http.Request {
+			req, _, err := openCodeSessionTestService().buildNativeAnthropicUpstreamRequest(context.Background(), c, account, body, "token", base+"/messages")
+			require.NoError(t, err)
+			return req
+		},
+	}
+	for name, build := range builders {
+		t.Run(name, func(t *testing.T) {
+			req := build(t, newOpenCodeSessionTestContext(t, ""))
+			require.Equal(t, "api.commandcode.ai", req.URL.Host)
+			generated := req.Header.Get(commandCodeSessionHeader)
+			require.Len(t, generated, 36)
+			require.Equal(t, generated, build(t, newOpenCodeSessionTestContext(t, "")).Header.Get(commandCodeSessionHeader))
+
+			c := newOpenCodeSessionTestContext(t, "")
+			c.Request.Header.Set("x-deepseek-harness-session-id", "harness-session")
+			require.Equal(t, "harness-session", build(t, c).Header.Get(commandCodeSessionHeader))
+		})
+	}
+}
+
+func TestAnthropicAccountPointingAtCommandCodeSendsSessionID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	svc := &GatewayService{cfg: &config.Config{}}
+	body := []byte(`{"model":"claude-sonnet-4-6","max_tokens":64,"messages":[{"role":"user","content":"hi"}]}`)
+	builders := map[string]func(*gin.Context, *Account) (*http.Request, error){
+		"forward": func(c *gin.Context, account *Account) (*http.Request, error) {
+			req, _, err := svc.buildUpstreamRequest(context.Background(), c, account, body, "token", "apikey", "claude-sonnet-4-6", false, false)
+			return req, err
+		},
+		"passthrough": func(c *gin.Context, account *Account) (*http.Request, error) {
+			req, _, err := svc.buildUpstreamRequestAnthropicAPIKeyPassthrough(context.Background(), c, account, body, "token")
+			return req, err
+		},
+		"account_test": func(_ *gin.Context, account *Account) (*http.Request, error) {
+			req := httptest.NewRequest(http.MethodPost, account.GetBaseURL()+"/v1/messages", nil)
+			return req, (&AccountTestService{}).applyClaudeAccountTestHeaders(req, account, "token", "claude-sonnet-4-6", false, false)
+		},
+	}
+	for name, build := range builders {
+		t.Run(name, func(t *testing.T) {
+			account := newAnthropicAPIKeyAccountForTest()
+			account.Credentials["base_url"] = "https://api.commandcode.ai/provider"
+			req, err := build(newOpenCodeSessionTestContext(t, ""), account)
+			require.NoError(t, err)
+			require.Len(t, req.Header.Get(commandCodeSessionHeader), 36)
+
+			// 其他 Anthropic 上游不受影响
+			account.Credentials["base_url"] = "https://api.anthropic.com"
+			req, err = build(newOpenCodeSessionTestContext(t, ""), account)
+			require.NoError(t, err)
+			require.Empty(t, req.Header.Get(commandCodeSessionHeader))
+		})
+	}
+}

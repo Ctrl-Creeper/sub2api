@@ -26,6 +26,7 @@ const (
 	openCodeSessionIDHeader       = "X-Session-Id"
 	openCodeNativeSessionHeader   = "X-OpenCode-Session"
 	codeBuddyConversationHeader   = "X-Conversation-ID"
+	deepSeekHarnessSessionHeader  = "X-DeepSeek-Harness-Session-Id"
 )
 
 var explicitOpenAIHeaderSessionNames = []string{
@@ -36,6 +37,7 @@ var explicitOpenAIHeaderSessionNames = []string{
 	openCodeSessionIDHeader,
 	openCodeNativeSessionHeader,
 	codeBuddyConversationHeader,
+	deepSeekHarnessSessionHeader,
 }
 
 // explicitOpenAIHeaderSessionID resolves stable conversation identifiers sent
@@ -150,7 +152,7 @@ func (s *OpenAIGatewayService) GenerateExplicitSessionHash(c *gin.Context, body 
 //  1. Header: session-id / session_id
 //  2. Header: conversation_id
 //  3. Header: x-session-affinity / x-session-id / x-opencode-session (OpenCode)
-//  4. Header: x-conversation-id (CodeBuddy)
+//  4. Header: x-conversation-id (CodeBuddy) / x-deepseek-harness-session-id
 //  5. Header: x-grok-conv-id (Grok groups only)
 //  6. Body:   prompt_cache_key
 //  7. Body:   content-based fallback (model + system + tools + first user message)

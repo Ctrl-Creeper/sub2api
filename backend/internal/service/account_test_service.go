@@ -448,6 +448,7 @@ func (s *AccountTestService) applyClaudeAccountTestHeaders(req *http.Request, ac
 
 	// 账号级请求头覆写：测试请求与真实转发保持一致的最终头
 	account.ApplyHeaderOverrides(req.Context(), req.Header)
+	applyCommandCodeSessionHeader(nil, account, req.URL.String(), req.Header)
 	return nil
 }
 

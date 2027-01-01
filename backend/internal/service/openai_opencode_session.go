@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -111,24 +112,7 @@ func applyOpenCodeSessionHeader(c *gin.Context, account *Account, targetURL stri
 	if account == nil || account.Type != AccountTypeAPIKey || headers == nil {
 		return
 	}
-	// Command Code requires a printable ASCII session ID on inference requests.
-	// https://commandcode.ai/docs/provider#session-id
-	if isOfficialCommandCodeHost(targetURL) {
-		if override := existingSessionHeader(headers, commandCodeSessionHeader); commandCodeSessionPattern.MatchString(strings.TrimSpace(override)) {
-			return
-		}
-		var id string
-		if c != nil && c.Request != nil {
-			id = strings.TrimSpace(c.GetHeader(commandCodeSessionHeader))
-		}
-		if !commandCodeSessionPattern.MatchString(id) {
-			id = resolveOpenCodeSessionID(c, nil, false, append(openCodeInboundBodies(c), bodies...)...)
-		}
-		if !commandCodeSessionPattern.MatchString(id) {
-			id = uuid.NewString()
-		}
-		deleteOpenAIHeaderEqualFold(headers, commandCodeSessionHeader)
-		headers.Set(commandCodeSessionHeader, id)
+	if applyCommandCodeSessionHeader(c, account, targetURL, headers, bodies...) {
 		return
 	}
 	if !shouldSendOpenCodeSessionHeader(account, targetURL) {
@@ -146,6 +130,48 @@ func applyOpenCodeSessionHeader(c *gin.Context, account *Account, targetURL stri
 		}
 	}
 	headers.Set(openCodeSessionHeader, sessionID)
+}
+
+// applyCommandCodeSessionHeader sets the printable ASCII session ID that Command
+// Code requires on inference requests, and reports whether targetURL is Command
+// Code. It matches the host, not the platform: deepseek / zhipu / minimax /
+// anthropic accounts may all point there.
+// https://commandcode.ai/docs/provider#session-id
+//
+// Priority: account override, caller header, other caller session signals, then
+// an ID derived from the API key and the start of the conversation so later
+// turns keep it. A random UUID is last-resort only.
+func applyCommandCodeSessionHeader(c *gin.Context, account *Account, targetURL string, headers http.Header, bodies ...[]byte) bool {
+	if account == nil || account.Type != AccountTypeAPIKey || headers == nil || !isOfficialCommandCodeHost(targetURL) {
+		return false
+	}
+	if override := existingSessionHeader(headers, commandCodeSessionHeader); commandCodeSessionPattern.MatchString(strings.TrimSpace(override)) {
+		return true
+	}
+	var id string
+	if c != nil && c.Request != nil {
+		id = strings.TrimSpace(c.GetHeader(commandCodeSessionHeader))
+	}
+	if !commandCodeSessionPattern.MatchString(id) {
+		id = resolveOpenCodeSessionID(c, nil, false, append(openCodeInboundBodies(c), bodies...)...)
+	}
+	if !commandCodeSessionPattern.MatchString(id) {
+		id = commandCodeContentSessionID(c, bodies...)
+	}
+	deleteOpenAIHeaderEqualFold(headers, commandCodeSessionHeader)
+	headers.Set(commandCodeSessionHeader, id)
+	return true
+}
+
+// ponytail: chats under one API key with the same model, tools and opening
+// messages share an ID; only a client-sent session ID can tell them apart.
+func commandCodeContentSessionID(c *gin.Context, bodies ...[]byte) string {
+	for _, body := range bodies {
+		if seed := deriveOpenAIContentSessionSeed(body); seed != "" {
+			return generateSessionUUID(fmt.Sprintf("commandcode:%d:%s", getAPIKeyIDFromContext(c), seed))
+		}
+	}
+	return uuid.NewString()
 }
 
 func shouldSendOpenCodeSessionHeader(account *Account, targetURL string) bool {
