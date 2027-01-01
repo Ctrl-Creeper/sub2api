@@ -624,51 +624,84 @@ func TestOpenCodeSessionHintBodyKeepsSupplementaryPlaneRunes(t *testing.T) {
 
 func TestCommandCodeSessionHeader(t *testing.T) {
 	const target = "https://api.commandcode.ai/provider/v1/chat/completions"
-	account := &Account{Type: AccountTypeAPIKey}
-	c := newOpenCodeSessionTestContext(t, "")
-	body := []byte(`{"prompt_cache_key":"conversation"}`)
-	headers := make(http.Header)
-	applyOpenCodeSessionHeader(c, account, target, headers, body)
-	require.Equal(t, "conversation", headers.Get(commandCodeSessionHeader))
-	require.Empty(t, headers.Get(openCodeSessionHeader))
+	account := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
+	apply := func(apiKeyID int64, name, value, body string) string {
+		c := newOpenCodeSessionTestContext(t, "")
+		c.Set("api_key", &APIKey{ID: apiKeyID})
+		if name != "" {
+			c.Request.Header.Set(name, value)
+		}
+		headers := make(http.Header)
+		applyOpenCodeSessionHeader(c, account, target, headers, []byte(body))
+		require.Empty(t, headers.Get(openCodeSessionHeader))
+		require.Len(t, headers.Get(commandCodeSessionHeader), 36)
+		return headers.Get(commandCodeSessionHeader)
+	}
+	const turn1 = `{"messages":[{"role":"user","content":"hi"}]}`
+	const turn2 = `{"messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"yo"},{"role":"user","content":"more"}]}`
 
-	c.Request.Header.Set(commandCodeSessionHeader, "explicit")
-	headers = make(http.Header)
-	applyOpenCodeSessionHeader(c, account, target, headers, body)
-	require.Equal(t, "explicit", headers.Get(commandCodeSessionHeader))
+	for _, name := range []string{commandCodeSessionHeader, deepSeekHarnessSessionHeader, "X-Claude-Code-Session-Id", "session_id"} {
+		id := apply(1, name, "chat-a", turn1)
+		require.Equal(t, id, apply(1, name, "chat-a", turn2), name)
+		require.NotEqual(t, id, apply(1, name, "chat-b", turn1), name)
+		require.NotEqual(t, id, apply(2, name, "chat-a", turn1), "API keys must not share a session")
+		require.NotEqual(t, id, apply(1, "", "", turn1), name)
+	}
+	require.NotEqual(t, apply(1, "", "", `{"prompt_cache_key":"a",`+turn1[1:]), apply(1, "", "", `{"prompt_cache_key":"b",`+turn1[1:]))
 
-	headers = http.Header{"commandcode-session-id": {"override"}}
-	applyOpenCodeSessionHeader(c, account, target, headers, body)
+	// 账号级覆写原样保留
+	headers := http.Header{"commandcode-session-id": {"override"}}
+	applyOpenCodeSessionHeader(newOpenCodeSessionTestContext(t, ""), account, target, headers, []byte(turn1))
 	require.Equal(t, http.Header{"commandcode-session-id": {"override"}}, headers)
 
-	headers = make(http.Header)
-	applyOpenCodeSessionHeader(c, account, "https://api.commandcode.ai.example/v1/messages", headers, body)
-	require.Empty(t, headers)
-
-	for _, value := range []string{"", "会话", strings.Repeat("a", 257)} {
-		c.Request.Header.Set(commandCodeSessionHeader, value)
-		headers = make(http.Header)
-		applyOpenCodeSessionHeader(c, account, target, headers)
+	// 非法覆写被替换
+	for _, value := range []string{"", "会话", "a\n", strings.Repeat("a", 257)} {
+		headers = http.Header{commandCodeSessionHeader: {value}}
+		applyOpenCodeSessionHeader(nil, account, target, headers)
 		require.Len(t, headers.Get(commandCodeSessionHeader), 36)
+	}
+
+	headers = make(http.Header)
+	applyOpenCodeSessionHeader(nil, account, "https://api.commandcode.ai.example/v1/messages", headers, []byte(turn1))
+	require.Empty(t, headers)
+}
+
+func TestCommandCodeContentSeedStableAcrossTurns(t *testing.T) {
+	tests := map[string][2]string{
+		"chat": {
+			`{"model":"a","messages":[{"role":"system","content":"S"},{"role":"user","content":"hi"}]}`,
+			`{"model":"b","tools":[{"type":"function"}],"messages":[{"role":"system","content":"S"},{"role":"user","content":"hi"},{"role":"assistant","content":"yo"},{"role":"system","content":"late"},{"role":"user","content":"more"}]}`,
+		},
+		"anthropic moving cache_control": {
+			`{"system":[{"type":"text","text":"S","cache_control":{"type":"ephemeral"}}],"messages":[{"role":"user","content":[{"type":"text","text":"hi","cache_control":{"type":"ephemeral"}},{"type":"image","source":{"data":"x"},"cache_control":{"type":"ephemeral"}}]}]}`,
+			`{"system":"S","messages":[{"role":"user","content":[{"type":"text","text":"hi"},{"type":"image","source":{"data":"x"}}]},{"role":"assistant","content":"yo"},{"role":"user","content":"more"}]}`,
+		},
+		"responses string then array": {
+			`{"instructions":"S","input":"hi"}`,
+			`{"instructions":"S","input":[{"type":"message","role":"user","content":[{"type":"input_text","text":"hi"}]},{"type":"function_call","name":"f"},{"role":"user","content":"more"}]}`,
+		},
+	}
+	for name, turns := range tests {
+		t.Run(name, func(t *testing.T) {
+			seed := commandCodeContentSeed([]byte(turns[0]))
+			require.NotEmpty(t, seed)
+			require.Equal(t, seed, commandCodeContentSeed([]byte(turns[1])))
+			require.NotEqual(t, seed, commandCodeContentSeed([]byte(strings.Replace(turns[0], `"S"`, `"other"`, 1))))
+			require.NotEqual(t, seed, commandCodeContentSeed([]byte(strings.Replace(turns[0], `"hi"`, `"other"`, 1))))
+		})
+	}
+	for _, body := range []string{"", "{", "[]", `{"messages":[]}`, `{"input":[{"type":"function_call_output"}]}`} {
+		require.Empty(t, commandCodeContentSeed([]byte(body)), body)
 	}
 }
 
-func TestCommandCodeSessionFallbackIsStablePerConversation(t *testing.T) {
-	const target = "https://api.commandcode.ai/provider/v1/chat/completions"
-	account := &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}
-	sessionID := func(apiKeyID int64, body string) string {
-		c := newOpenCodeSessionTestContext(t, "")
-		c.Set("api_key", &APIKey{ID: apiKeyID})
-		headers := make(http.Header)
-		applyOpenCodeSessionHeader(c, account, target, headers, []byte(body))
-		return headers.Get(commandCodeSessionHeader)
-	}
-
-	first := sessionID(1, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`)
-	require.Len(t, first, 36)
-	require.Equal(t, first, sessionID(1, `{"model":"m","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":"yo"},{"role":"user","content":"more"}]}`))
-	require.NotEqual(t, first, sessionID(1, `{"model":"m","messages":[{"role":"user","content":"other"}]}`))
-	require.NotEqual(t, first, sessionID(2, `{"model":"m","messages":[{"role":"user","content":"hi"}]}`))
+func TestDeepSeekHarnessHeaderOnlyAffectsCommandCode(t *testing.T) {
+	c := newOpenCodeSessionTestContext(t, "")
+	c.Request.Header.Set(deepSeekHarnessSessionHeader, "harness")
+	require.Empty(t, explicitOpenAIHeaderSessionID(c))
+	headers := make(http.Header)
+	applyOpenCodeSessionHeader(c, &Account{Platform: PlatformDeepseek, Type: AccountTypeAPIKey}, "https://api.deepseek.com/v1/chat/completions", headers)
+	require.Empty(t, headers)
 }
 
 // 账号平台是 deepseek、base_url 指向 Command Code：三种出站协议都必须带会话头。
@@ -718,7 +751,9 @@ func TestDeepSeekAccountPointingAtCommandCodeSendsSessionID(t *testing.T) {
 
 			c := newOpenCodeSessionTestContext(t, "")
 			c.Request.Header.Set("x-deepseek-harness-session-id", "harness-session")
-			require.Equal(t, "harness-session", build(t, c).Header.Get(commandCodeSessionHeader))
+			fromClient := build(t, c).Header.Get(commandCodeSessionHeader)
+			require.Len(t, fromClient, 36)
+			require.NotEqual(t, generated, fromClient)
 		})
 	}
 }
@@ -756,4 +791,42 @@ func TestAnthropicAccountPointingAtCommandCodeSendsSessionID(t *testing.T) {
 			require.Empty(t, req.Header.Get(commandCodeSessionHeader))
 		})
 	}
+}
+
+func TestCommandCodeProbesSendSessionID(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	newService := func(account Account) (*AccountTestService, *httpUpstreamRecorder) {
+		upstream := &httpUpstreamRecorder{resp: &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     make(http.Header),
+			Body:       io.NopCloser(strings.NewReader("data: {\"type\":\"response.completed\"}\n\n")),
+		}}
+		return &AccountTestService{
+			accountRepo: &snapshotUpdateAccountRepo{
+				stubOpenAIAccountRepo: stubOpenAIAccountRepo{accounts: []Account{account}},
+				updateExtraCalls:      make(chan map[string]any, 4),
+			},
+			httpUpstream: upstream,
+			cfg:          &config.Config{Security: config.SecurityConfig{URLAllowlist: config.URLAllowlistConfig{Enabled: false}}},
+		}, upstream
+	}
+	credentials := map[string]any{
+		"api_key":      "sk-test",
+		"base_url":     "https://api.commandcode.ai/provider/v1",
+		"api_protocol": APIProtocolResponses,
+	}
+
+	t.Run("responses capability probe", func(t *testing.T) {
+		svc, upstream := newService(Account{ID: 1, Platform: PlatformOpenAI, Type: AccountTypeAPIKey, Credentials: credentials})
+		svc.ProbeOpenAIAPIKeyResponsesSupport(context.Background(), 1)
+		require.NotNil(t, upstream.lastReq)
+		require.Len(t, upstream.lastReq.Header.Get(commandCodeSessionHeader), 36)
+	})
+	t.Run("deepseek responses connection test", func(t *testing.T) {
+		svc, upstream := newService(Account{ID: 2, Platform: PlatformDeepseek, Type: AccountTypeAPIKey, Credentials: credentials})
+		_ = svc.TestAccountConnection(newOpenCodeSessionTestContext(t, ""), 2, "deepseek/deepseek-v4-flash", "hi", AccountTestModeDefault)
+		require.NotNil(t, upstream.lastReq)
+		require.Equal(t, "/provider/v1/responses", upstream.lastReq.URL.Path)
+		require.Len(t, upstream.lastReq.Header.Get(commandCodeSessionHeader), 36)
+	})
 }

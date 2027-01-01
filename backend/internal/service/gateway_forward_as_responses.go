@@ -39,6 +39,7 @@ func (s *GatewayService) ForwardAsResponses(
 	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
 		return nil, err
 	}
+	rememberOpenCodeInboundBody(c, body)
 
 	normalizedBody, normalized, err := normalizeOpenAIResponsesLegacyIngressWithConfig(s.cfg, body)
 	if err != nil {

@@ -37,6 +37,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	if err := rejectGeminiAccountOnAnthropicChain(account); err != nil {
 		return nil, err
 	}
+	rememberOpenCodeInboundBody(c, body)
 
 	// 1. Parse Chat Completions request
 	var ccReq apicompat.ChatCompletionsRequest
