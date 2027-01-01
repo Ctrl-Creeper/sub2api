@@ -830,3 +830,20 @@ func TestCommandCodeProbesSendSessionID(t *testing.T) {
 		require.Len(t, upstream.lastReq.Header.Get(commandCodeSessionHeader), 36)
 	})
 }
+
+// 判定只看出站主机：任何平台的 API Key 账号指向 Command Code 都带会话头。
+func TestCommandCodeSessionHeaderAppliesToEveryPlatform(t *testing.T) {
+	body := []byte(`{"messages":[{"role":"user","content":"hi"}]}`)
+	for _, platform := range []string{
+		PlatformCommandCode, PlatformOpenAI, PlatformAnthropic, PlatformDeepseek,
+		PlatformZhipu, PlatformMiniMax, PlatformKimi, PlatformGrok, PlatformOpenCodeGo,
+	} {
+		t.Run(platform, func(t *testing.T) {
+			headers := make(http.Header)
+			applyOpenCodeSessionHeader(nil, &Account{Platform: platform, Type: AccountTypeAPIKey},
+				"https://api.commandcode.ai/provider/v1/chat/completions", headers, body)
+			require.Len(t, headers.Get(commandCodeSessionHeader), 36)
+			require.Empty(t, headers.Get(openCodeSessionHeader))
+		})
+	}
+}
